@@ -3,11 +3,14 @@
 #
 # The device must be in download mode (<RealTek> prompt) before running.
 #
-# Usage: ./flash_bootloader.sh [IP] [IMAGE]
+# Usage: ./flash_bootloader.sh [--layout=custom|chain] [IP] [IMAGE]
+#   --layout=custom  Flash boot.bin  (primary bootloader, default)
+#   --layout=chain   Flash boot-chain.bin (chain second-stage bootloader)
 #   IP    - Target IP (default: 192.168.1.6)
-#   IMAGE - Image file (default: boot.bin)
+#   IMAGE - Image file (overrides layout default)
 #
 # Environment variables (optional overrides):
+#   LAYOUT         - Same as --layout=
 #   CONFIRM        - Set to "y" to skip the "Proceed?" prompt
 #   TRIES          - ARP probe attempts (default: 10)
 #   PORT           - UDP port used to trigger ARP (default: 69)
@@ -16,6 +19,23 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+LAYOUT="${LAYOUT:-custom}"
+
+# Option parsing
+_ARGS=()
+for _arg in "$@"; do
+    case "$_arg" in
+        --layout=chain)  LAYOUT="chain" ;;
+        --layout=custom) LAYOUT="custom" ;;
+        --layout=*)
+            echo "Error: unknown layout '${_arg#*=}' (use 'chain' or 'custom')." >&2
+            exit 1
+            ;;
+        *) _ARGS+=("$_arg") ;;
+    esac
+done
+set -- "${_ARGS[@]+"${_ARGS[@]}"}"  # rebuild positional args without --layout=*
 
 # Check prerequisites
 tftp_usage="$(tftp --help 2>&1 || true)"
@@ -31,7 +51,16 @@ if ! command -v nc >/dev/null 2>&1; then
 fi
 
 TARGET_IP="${1:-192.168.1.6}"
-IMAGE="${2:-${SCRIPT_DIR}/boot.bin}"
+
+case "$LAYOUT" in
+    chain)  _IMG_DEFAULT="${SCRIPT_DIR}/boot-chain.bin" ;;
+    custom) _IMG_DEFAULT="${SCRIPT_DIR}/boot.bin" ;;
+    *)
+        echo "Error: unknown layout '$LAYOUT' (use 'chain' or 'custom')." >&2
+        exit 1
+        ;;
+esac
+IMAGE="${2:-$_IMG_DEFAULT}"
 
 TRIES="${TRIES:-10}"
 PORT="${PORT:-69}"

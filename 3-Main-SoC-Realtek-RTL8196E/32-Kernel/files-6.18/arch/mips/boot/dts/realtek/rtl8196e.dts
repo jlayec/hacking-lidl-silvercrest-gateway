@@ -72,24 +72,32 @@
 			compatible = "fixed-partitions";
 			#address-cells = <1>;
 			#size-cells = <1>;
-			
+
+			/* Custom layout (4 partitions — no chain bootloader):
+			 *   boot+cfg  0x000000  128 KB
+			 *   linux     0x020000  1.875 MB
+			 *   rootfs    0x200000  2 MB
+			 *   jffs2-fs  0x400000  12 MB
+			 * See rtl8196e-chain.dts for the 5-partition chain layout.
+			 */
+
 			partition@0 {
 				label = "boot+cfg";
-				reg = <0x000000 0x020000>;      /* 128 KB */
+				reg = <0x000000 0x020000>;      /* 128 KB — first bootloader */
 				read-only;
 			};
-			
+
 			partition@20000 {
 				label = "linux";
-				reg = <0x020000 0x1e0000>;      /* 1920 KB (1.9 MB) */
+				reg = <0x020000 0x1e0000>;      /* 1.875 MB — Linux kernel */
 			};
-			
+
 			partition@200000 {
 				label = "rootfs";
 				reg = <0x200000 0x200000>;      /* 2 MB  */
 			};
 
-			partition@420000 {
+			partition@400000 {
 				label = "jffs2-fs";
 				reg = <0x400000 0xc00000>;      /* 12 MB */
 			};

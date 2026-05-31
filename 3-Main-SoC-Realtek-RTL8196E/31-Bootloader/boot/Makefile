@@ -41,7 +41,13 @@ CFLAGS   = -g -O -G 0 \
 
 ASFLAGS  = -D__ASSEMBLY__ -x assembler-with-cpp -G 0
 
+# CHAIN_LAYOUT=1: build boot-chain linked at 0x80A00000 with chain flash offsets
 LDFLAGS  = -nostdlib -T./ld.script -EB --static
+
+ifneq ($(CHAIN_LAYOUT),)
+CFLAGS  += -DCHAIN_LAYOUT
+LDFLAGS += --defsym CHAIN_LAYOUT=1
+endif
 
 ifneq ($(RAMTEST_TRACE),)
 CFLAGS  += -DRAMTEST_TRACE

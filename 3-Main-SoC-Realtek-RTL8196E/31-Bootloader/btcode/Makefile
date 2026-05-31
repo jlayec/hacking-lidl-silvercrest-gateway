@@ -116,6 +116,49 @@ ifeq ($(RAMTEST_TRACE),1)
 	cp -f $(OUTDIR)/piggy.bin $(OUTDIR)/test.bin
 endif
 
+# boot-chain-img — package the chain bootloader (boot-chain.bin)
+#
+# boot-chain is boot/ compiled with CHAIN_LAYOUT=1, linked at CHAIN_LOAD_ADDR
+# (0x80A00000).  Unlike boot.bin it does NOT go through the btcode LZMA
+# wrapper: the first bootloader copies the raw binary straight into DRAM
+# and jumps to it.  We only need cvimg to add the Realtek image header.
+#
+# CHAIN_LOAD_ADDR and CHAIN_BURN_ADDR are passed by the top-level Makefile.
+CHAIN_LOAD_ADDR ?= 0x80A00000
+CHAIN_BURN_ADDR ?= 0x00020000
+BOOT_CHAIN_ELF = ../boot/build/boot.out
+
+
+# boot-chain-img — flash image only (CHAIN_LAYOUT=1, no RAMTEST_TRACE)
+# boot-chain-test-img — RAM-testable image (CHAIN_LAYOUT=1 + RAMTEST_TRACE=1)
+# These two targets require separate boot/ build passes (CFLAGS differ).
+
+.PHONY: boot-chain-img
+boot-chain-img: $(OUTDIR)/boot-chain.bin
+	cp -f $(OUTDIR)/boot-chain.bin ../boot-chain.bin
+	@echo "Chain bootloader ready: boot-chain.bin  (flash at $(CHAIN_BURN_ADDR))"
+	@$(NM) $(BOOT_CHAIN_ELF) | sort > $(OUTDIR)/boot-chain.nm
+
+# boot-chain-test-img — called after a separate boot/ build with RAMTEST_TRACE=1.
+# boot-chain.raw at this point is the RAMTEST variant; rename to test-chain.bin.
+.PHONY: boot-chain-test-img
+boot-chain-test-img: $(OUTDIR)/boot-chain.raw
+	cp -f $(OUTDIR)/boot-chain.raw $(OUTDIR)/test-chain.bin
+	@echo "Chain test image ready: btcode/build/test-chain.bin  (load at $(CHAIN_LOAD_ADDR), no header)"
+	@$(NM) $(BOOT_CHAIN_ELF) | sort > $(OUTDIR)/boot-chain-test.nm
+
+$(OUTDIR)/boot-chain.raw: $(BOOT_CHAIN_ELF) | $(OUTDIR)
+	$(OBJCOPY) -Obinary -R .MIPS.abiflags $< $@
+
+$(OUTDIR)/boot-chain.bin: $(OUTDIR)/boot-chain.raw
+	$(CVIMG) \
+	    -i $< \
+	    -o $@ \
+	    -s "cs6c" \
+	    -e $(CHAIN_LOAD_ADDR) \
+	    -b $(CHAIN_BURN_ADDR) \
+	    -a 4k
+
 $(OUTDIR):
 	@mkdir -p $@
 

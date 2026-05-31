@@ -29,18 +29,21 @@ Flashing: 76%
 
 **Post-flash notification** — After flashing, the bootloader sends a UDP packet (port 9999) to the TFTP client with `OK` or `FAIL`. This enables fully automated flashing without serial console confirmation — `flash_install_rtl8196e.sh` and `flash_remote.sh` use this.
 
-**Risk-free testing** — The build generates a `test.bin` image that runs entirely from RAM without touching flash. Load it via TFTP, jump to it, and test your bootloader changes live — no risk of bricking. See the [Testing Guide](doc/TESTING.md) for the full workflow.
+**Risk-free testing** — The build generates `test.bin` and `test-chain.bin` images that run entirely from RAM without touching flash. Load them via TFTP, jump to them, and test your bootloader changes live — no risk of bricking. See the [Testing Guide](doc/TESTING.md) for the full workflow.
 
 ## Building
 
 ```bash
-./build_bootloader.sh          # build all variants
-./build_bootloader.sh clean    # clean
+./build_bootloader.sh                  # build standard variants (boot.bin + test.bin)
+./build_bootloader.sh --layout=chain   # build chain second-stage (boot-chain.bin + test-chain.bin)
+./build_bootloader.sh clean            # clean
 ```
 
 Outputs:
-- `boot.bin` — flash image (stays in download mode after boot-code flash)
-- `btcode/build/test.bin` — RAM-test image (test without flashing)
+- `boot.bin` — flash image, first bootloader (mtd0, stays in download mode after boot-code flash)
+- `btcode/build/test.bin` — RAM-test image for standard layout (test without flashing)
+- `boot-chain.bin` — chain second-stage flash image (mtd1, cvimg header, burn addr 0x020000)
+- `btcode/build/test-chain.bin` — chain RAM-loadable image (raw, no header, load at 0x80A00000)
 
 ## Flashing
 
@@ -67,7 +70,8 @@ Power on the gateway and press **ESC** repeatedly until the `<RealTek>` prompt a
 ### Step 2 — Send the bootloader via TFTP
 
 ```bash
-./flash_bootloader.sh          # checks ARP reachability, then uploads
+./flash_bootloader.sh                  # standard bootloader (boot.bin)
+./flash_bootloader.sh --layout=chain   # chain second-stage (boot-chain.bin)
 ```
 
 Or manually:
@@ -110,7 +114,7 @@ This is what `flash_install_rtl8196e.sh` uses for automated installation.
 - **Never flash mtd0** without a backup and SPI programmer on hand
 - The bootloader is the only recovery path if the device bricks (short of desoldering the flash chip)
 - Always verify TFTP transfers completed before rebooting
-- Use `test.bin` for testing — it runs from RAM without touching flash
+- Use `test.bin` or `test-chain.bin` for testing — they run from RAM without touching flash
 
 ## Documentation
 

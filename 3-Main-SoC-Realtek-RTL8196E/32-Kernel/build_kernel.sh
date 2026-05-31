@@ -12,11 +12,13 @@
 # Uses arch/mips/boot/compressed/ (zboot) — no external lzma or lzma-loader.
 #
 # Usage:
-#   ./build_kernel.sh                # build → kernel-6.18.img
-#   ./build_kernel.sh clean          # wipe build tree, rebuild from scratch
-#   ./build_kernel.sh menuconfig     # open menuconfig
-#   ./build_kernel.sh olddefconfig   # update .config non-interactively
-#   ./build_kernel.sh vmlinux        # build vmlinux only (no packaging)
+#   ./build_kernel.sh                        # build → kernel-6.18.img  (custom layout)
+#   ./build_kernel.sh --layout=chain         # build → kernel-6.18-chain.img
+#   ./build_kernel.sh --layout=custom        # explicit custom layout
+#   ./build_kernel.sh clean                  # wipe build tree, rebuild from scratch
+#   ./build_kernel.sh menuconfig             # open menuconfig
+#   ./build_kernel.sh olddefconfig           # update .config non-interactively
+#   ./build_kernel.sh vmlinux                # build vmlinux only (no packaging)
 #   ./build_kernel.sh --help
 #
 # J. Nilo — February 2026, unified April 2026
@@ -38,8 +40,7 @@ VANILLA_DIR="linux-${KERNEL_VERSION}"
 PATCHES_DIR="${SCRIPT_DIR}/patches-${KERNEL_MAJOR_MINOR}"
 FILES_DIR="${SCRIPT_DIR}/files-${KERNEL_MAJOR_MINOR}"
 CONFIG_FILE="${SCRIPT_DIR}/config-${KERNEL_MAJOR_MINOR}-realtek.txt"
-IMAGE="${SCRIPT_DIR}/kernel-${KERNEL_MAJOR_MINOR}.img"
-
+# IMAGE is set after layout selection below
 TOOLCHAIN_DIR="${PROJECT_ROOT}/x-tools/mips-lexra-linux-musl"
 # Add toolchain to PATH only if not already available (avoids GLIBC mismatch in Docker)
 if ! command -v mips-lexra-linux-musl-gcc >/dev/null 2>&1; then
@@ -77,8 +78,28 @@ if [ -z "$CVIMG" ]; then
     fi
 fi
 
-CVIMG_BURN_ADDR="0x00020000"
 SIGNATURE="cs6c"
+# ── Layout selection ──────────────────────────────────────────────────────
+#
+# LAYOUT controls where the kernel image is flashed:
+#
+#   custom (default) — kernel at 0x020000 (standard 4-partition layout)
+#     boot+cfg  0x000000  128 KB
+#     linux     0x020000  1.875 MB
+#     rootfs    0x200000  2 MB
+#     jffs2-fs  0x400000  12 MB
+#
+#   chain — kernel at 0x040000 (chain-bootloader 5-partition layout)
+#     boot+cfg  0x000000  128 KB  [first bootloader]
+#     chain     0x020000  128 KB  [boot-chain — second bootloader]
+#     linux     0x040000  1.75 MB [kernel lives here]
+#     rootfs    0x200000  2 MB
+#     jffs2-fs  0x400000  12 MB
+#
+# Set via environment or CLI: LAYOUT=chain ./build_kernel.sh
+#                             ./build_kernel.sh --layout=chain
+#                             ./build_kernel.sh --layout=custom
+LAYOUT="${LAYOUT:-custom}"
 
 # ── Option parsing ────────────────────────────────────────────────────────
 
@@ -93,13 +114,35 @@ for arg in "$@"; do
         menuconfig)   DO_MENUCONFIG=true ;;
         olddefconfig) DO_OLDDEFCONFIG=true ;;
         vmlinux|no-package) BUILD_VMLINUX_ONLY=true ;;
+        --layout=chain)   LAYOUT="chain" ;;
+        --layout=custom)  LAYOUT="custom" ;;
+        --layout=*)
+            echo "Error: unknown layout '${arg#*=}' (use 'chain' or 'custom')." >&2
+            exit 1
+            ;;
         --help|-h)
-            sed -n '2,16p' "$0" | sed 's|^# \{0,1\}||'
+            sed -n '2,24p' "$0" | sed 's|^# \{0,1\}||'
             exit 0
             ;;
         *) echo "Unknown option: $arg (use --help)"; exit 1 ;;
     esac
 done
+
+# Layout-dependent burn address and output image name
+case "$LAYOUT" in
+    chain)
+        CVIMG_BURN_ADDR="0x00040000"
+        IMAGE="${SCRIPT_DIR}/kernel-${KERNEL_MAJOR_MINOR}-chain.img"
+        ;;
+    custom|"")
+        CVIMG_BURN_ADDR="0x00020000"
+        IMAGE="${SCRIPT_DIR}/kernel-${KERNEL_MAJOR_MINOR}.img"
+        ;;
+    *)
+        echo "Error: unknown LAYOUT='$LAYOUT' (use 'chain' or 'custom')." >&2
+        exit 1
+        ;;
+esac
 
 export LOCALVERSION="-rtl8196e"
 BUILD_DIR="${SCRIPT_DIR}/linux-${KERNEL_MAJOR_MINOR}-rtl8196e"
@@ -190,6 +233,22 @@ echo "Syncing overlay from $(basename "$FILES_DIR")..."
 [ -d "${FILES_DIR}/include" ] && rsync -a "${FILES_DIR}/include/" "$BUILD_DIR/include/"
 echo ""
 
+# ── DTS selection ──────────────────────────────────────────────────────────
+# Each flash layout has a different partition table → different DTB per layout.
+# set_dts <src> copies <src> into the build tree as rtl8196e.dts and touches it
+# so that make detects the change and rebuilds only the DTB (+ re-links vmlinuz).
+_DTS_CUSTOM="${FILES_DIR}/arch/mips/boot/dts/realtek/rtl8196e.dts"
+_DTS_CHAIN="${FILES_DIR}/arch/mips/boot/dts/realtek/rtl8196e-chain.dts"
+_DTS_BUILD="${BUILD_DIR}/arch/mips/boot/dts/realtek/rtl8196e.dts"
+
+set_dts() {
+    local _src="$1"
+    if ! diff -q "$_src" "$_DTS_BUILD" >/dev/null 2>&1; then
+        cp "$_src" "$_DTS_BUILD"
+        touch "$_DTS_BUILD"   # force make to rebuild the DTB
+    fi
+}
+
 # ── Config ─────────────────────────────────────────────────────────────────
 
 if [ ! -f .config ]; then
@@ -235,6 +294,16 @@ fi
 
 # ── Build ──────────────────────────────────────────────────────────────────
 
+# Select DTS for the first (or only) make pass
+if [ "$LAYOUT" = "chain" ]; then
+    echo "DTS: chain layout (rtl8196e-chain.dts)"
+    set_dts "$_DTS_CHAIN"
+else
+    echo "DTS: custom layout (rtl8196e.dts)"
+    set_dts "$_DTS_CUSTOM"
+fi
+echo ""
+
 JOBS=$(nproc)
 echo "Building with $JOBS parallel jobs..."
 echo ""
@@ -276,7 +345,7 @@ if [ -z "$CVIMG" ]; then
     exit 0
 fi
 
-rm -f "$IMAGE"
+[ -n "${IMAGE:-}" ] && rm -f "$IMAGE"
 echo "Packaging (zboot)..."
 
 VMLINUZ_ELF="vmlinuz"
@@ -302,6 +371,7 @@ ${CROSS_COMPILE}objcopy -O binary \
 vmlinuz_size=$(stat -c%s vmlinuz.bin)
 vmlinux_size=$(stat -c%s vmlinux)
 
+rm -f "$IMAGE"
 $CVIMG \
     -i vmlinuz.bin \
     -o "$IMAGE" \
@@ -309,13 +379,11 @@ $CVIMG \
     -e "$VMLINUZ_ENTRY" \
     -b "$CVIMG_BURN_ADDR" \
     -a 4k >/dev/null
-
 img_size=$(stat -c%s "$IMAGE")
-
 echo ""
 echo "  vmlinux      : $(numfmt --to=iec-i --suffix=B $vmlinux_size)"
 echo "  vmlinuz.bin  : $(numfmt --to=iec-i --suffix=B $vmlinuz_size)  (decompressor + LZMA kernel)"
 echo "  Final image  : $(numfmt --to=iec-i --suffix=B $img_size)"
 echo ""
 echo "Image ready: $IMAGE"
-echo "Flash with:  ./flash_kernel.sh"
+echo "Flash with:  ./flash_kernel.sh --layout=$LAYOUT"

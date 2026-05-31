@@ -16,6 +16,8 @@
 # Outputs:
 #   boot.bin               - flash image
 #   btcode/build/test.bin  - RAM-loadable image for RAM testing
+#   boot-chain.bin              - chain flash image (cvimg header, burn addr 0x020000)
+#   btcode/build/test-chain.bin - chain RAM-loadable image (raw, no header, load at 0x80A00000)
 #
 # Usage:
 #   ./build_bootloader.sh          # build all variants
@@ -91,7 +93,7 @@ do_clean() {
     echo "Cleaning all build outputs..."
     make -C "$SCRIPT_DIR/boot"   CROSS="$CROSS_PREFIX" clean 2>/dev/null || true
     make -C "$SCRIPT_DIR/btcode" CROSS="$CROSS_PREFIX" clean 2>/dev/null || true
-    rm -f "$SCRIPT_DIR/boot.bin"
+    rm -f "$SCRIPT_DIR/boot.bin" "$SCRIPT_DIR/boot-chain.bin"
     echo "Done."
 }
 
@@ -101,6 +103,22 @@ if [ "${1:-}" = "clean" ]; then
 fi
 
 # --- Build ------------------------------------------------------------------
+
+# Layout selection.
+# Usage: ./build_bootloader.sh --layout=chain
+#        LAYOUT=chain ./build_bootloader.sh    (env var)
+BUILD_CHAIN=0
+[ "${LAYOUT:-}" = "chain" ] && BUILD_CHAIN=1
+for _arg in "$@"; do
+    case "$_arg" in
+        --layout=chain)  BUILD_CHAIN=1 ;;
+        --layout=custom) : ;;  # default — no-op
+        --layout=*)
+            echo "Error: unknown layout '${_arg#*=}' (use 'chain' or 'custom'; omit for default)." >&2
+            exit 1
+            ;;
+    esac
+done
 
 echo "========================================="
 echo "  BUILDING RTL8196E BOOTLOADER"
@@ -121,24 +139,61 @@ echo ""
 # Pass tool paths to btcode Makefile (overrides hardcoded defaults)
 BTCODE_VARS="CROSS=${CROSS_PREFIX} CVIMG=${REALTEK_TOOLS}/cvimg LZMA=${REALTEK_TOOLS}/lzma"
 
+# Chain bootloader addresses (must match chain flash layout):
+#   CHAIN_LOAD_ADDR: where the first boot/ loads boot-chain into DRAM
+#   CHAIN_BURN_ADDR: flash offset of the chain partition (mtd1)
+CHAIN_LOAD_ADDR="${CHAIN_LOAD_ADDR:-0x80A00000}"
+CHAIN_BURN_ADDR="${CHAIN_BURN_ADDR:-0x00020000}"
+
 # boot/ must be cleaned between variants because the Makefiles do not
 # track CFLAGS changes.
 
-# --- boot variant ---
-echo "--- Building boot image ---"
-make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
-make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot JUMP_ADDR="$JUMP_ADDR"
-make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS clean
-make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS
-cp -f "$SCRIPT_DIR/btcode/build/boot.bin" "$SCRIPT_DIR/boot.bin"
+if [ "$BUILD_CHAIN" = "1" ]; then
+    # ------------------------------------------------------------------
+    # Chain bootloader (boot-chain.bin)
+    # ------------------------------------------------------------------
+    echo "--- Building chain bootloader (boot-chain.bin) ---"
+    echo "    Load address : $CHAIN_LOAD_ADDR"
+    echo "    Burn address : $CHAIN_BURN_ADDR"
+    echo ""
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot \
+        JUMP_ADDR="$JUMP_ADDR" CHAIN_LAYOUT=1
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS boot-chain-img \
+        CHAIN_LOAD_ADDR="$CHAIN_LOAD_ADDR" \
+        CHAIN_BURN_ADDR="$CHAIN_BURN_ADDR"
 
-# --- ramtest variant (btcode CFLAGS change -> clean btcode too) ---
-echo ""
-echo "--- Building ramtest variant ---"
-make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
-make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot JUMP_ADDR="$JUMP_ADDR" RAMTEST_TRACE=1
-make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS clean
-make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS RAMTEST_TRACE=1
+    # ------------------------------------------------------------------
+    # Chain ramtest variant (test-chain.bin)  CHAIN_LAYOUT=1 + RAMTEST_TRACE=1
+    # ------------------------------------------------------------------
+    echo ""
+    echo "--- Building chain ramtest variant (btcode/build/test-chain.bin) ---"
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot \
+        JUMP_ADDR="$JUMP_ADDR" CHAIN_LAYOUT=1 RAMTEST_TRACE=1
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS boot-chain-test-img \
+        CHAIN_LOAD_ADDR="$CHAIN_LOAD_ADDR"
+else
+    # ------------------------------------------------------------------
+    # Standard boot image (boot.bin) + ramtest variant
+    # ------------------------------------------------------------------
+
+    # --- boot variant ---
+    echo "--- Building boot image ---"
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot JUMP_ADDR="$JUMP_ADDR"
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS clean
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS
+    cp -f "$SCRIPT_DIR/btcode/build/boot.bin" "$SCRIPT_DIR/boot.bin"
+
+    # --- ramtest variant (btcode CFLAGS change -> clean btcode too) ---
+    echo ""
+    echo "--- Building ramtest variant ---"
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" clean
+    make -C "$SCRIPT_DIR/boot" CROSS="$CROSS_PREFIX" boot JUMP_ADDR="$JUMP_ADDR" RAMTEST_TRACE=1
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS clean
+    make -C "$SCRIPT_DIR/btcode" $BTCODE_VARS RAMTEST_TRACE=1
+fi
 
 # --- Summary ----------------------------------------------------------------
 
@@ -147,7 +202,9 @@ echo "========================================="
 echo "  BUILD SUMMARY"
 echo "========================================="
 echo ""
-[ -f "$SCRIPT_DIR/boot.bin" ]              && ls -lh "$SCRIPT_DIR/boot.bin"
-[ -f "$SCRIPT_DIR/btcode/build/test.bin" ] && ls -lh "$SCRIPT_DIR/btcode/build/test.bin"
+[ -f "$SCRIPT_DIR/boot.bin" ]                       && ls -lh "$SCRIPT_DIR/boot.bin"
+[ -f "$SCRIPT_DIR/btcode/build/test.bin" ]           && ls -lh "$SCRIPT_DIR/btcode/build/test.bin"
+[ -f "$SCRIPT_DIR/boot-chain.bin" ]                 && ls -lh "$SCRIPT_DIR/boot-chain.bin"
+[ -f "$SCRIPT_DIR/btcode/build/test-chain.bin" ]    && ls -lh "$SCRIPT_DIR/btcode/build/test-chain.bin"
 echo ""
 echo "Done."

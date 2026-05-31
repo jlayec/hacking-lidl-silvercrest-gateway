@@ -1,83 +1,76 @@
+/*
+ * ld.script — Linker script for the RTL8196E stage-2 bootloader (boot/)
+ *
+ * Normal build (boot/) : linked at 0x80400000  (no --defsym CHAIN_LAYOUT)
+ * Chain build  (boot-chain) : linked at 0x80A00000  (--defsym CHAIN_LAYOUT=1)
+ *
+ *   CHAIN_LAYOUT undefined  →  0x80400000  (first bootloader, btcode payload)
+ *   CHAIN_LAYOUT = 1        →  0x80A00000  (boot-chain, no overlap with boot/ or kernel)
+ *
+ * RAM map — normal build (boot/):
+ *   0x80000000  btcode stage-1 (loaded by hardware at reset, DDR init)
+ *   0x80100000  btcode decompressor / temporary stack
+ *   0x80400000  boot/   (this binary — TFTP, console, kernel scan)
+ *   0x80500000  Linux kernel (loaded and jumped to by boot/)
+ *
+ * RAM map — chain build (boot-chain):
+ *   0x80000000  btcode stage-1
+ *   0x80100000  btcode decompressor / temporary stack
+ *   0x80400000  boot/   (first bootloader — finds and loads boot-chain)
+ *   0x80500000  Linux kernel (loaded and jumped to by boot-chain)
+ *   0x80A00000  boot-chain   (this binary — TFTP, console, kernel scan)
+ */
+
 OUTPUT_FORMAT(elf32-tradbigmips)
 OUTPUT_ARCH(mips)
 ENTRY(start)
 
-
-
-
-
-
 SECTIONS
 {
+  . = DEFINED(CHAIN_LAYOUT) ? 0x80A00000 : 0x80400000;
 
-  /* Read-only sections, merged into text segment: */
-  . = 0x80400000; 
+  .init          : { *(.init) } =0
 
-  .init          : { *(.init)		} =0
-	/*------------------------------------------------------*/    
-  .text  ALIGN (0x8)    :
+  .text  ALIGN (0x8) :
   {
     _ftext = . ;
     *(.text)
     *(.rodata)
     *(.rodata1)
-    . = ALIGN(0x4000);    
+    . = ALIGN(0x4000);
          __iram = . ;
-    *(.iram-rtkwlan)		
+    *(.iram-rtkwlan)
          __iram_end = . ;
-
     . = ALIGN(0x1000);
         __load_start_IMEM = .;
     *(.test98iram)
     *(.test96diram)
         __load_end_IMEM = .;
-
-
-    /* .gnu.warning sections are handled specially by elf32.em.  */
     *(.gnu.warning)
-  } =0  
+  } =0
+
   _etext = .;
 
-  
-	/*------------------------------------------------------*/  
- 
   . = .;
-  .data  ALIGN (0x8)   :
+  .data  ALIGN (0x8) :
   {
     _fdata = . ;
-    *(.data)   
-
+    *(.data)
     CONSTRUCTORS
-     _edata  =  .;
-  PROVIDE (edata = .);
+    _edata = . ;
+    PROVIDE (edata = .);
   }
-  
-	/*------------------------------------------------------*/  
-  
+
   __bss_start = .;
   _fbss = .;
-  .sbss   ALIGN (0x8)    : { *(.sbss) *(.scommon) }
-  .bss     ALIGN (0x8)   :
+  .sbss  ALIGN (0x8) : { *(.sbss) *(.scommon) }
+  .bss   ALIGN (0x8) :
   {
-   *(.dynbss)
-   *(.bss)
-   *(COMMON)
-   .  = ALIGN(4);
-  _end = . ;
-  PROVIDE (end = .);
-  }=0
-	/*------------------------------------------------------*/  
-	
-/*
-	.heap 0x80000000+0x000ffffc:
-	{ 	_heap = ALIGN (0x8);
-	}
-	
-	.stack 0x80000000+0x000ffffc:
-	{ 	_stack = .; 
-	}
-*/  
-
-
-
+    *(.dynbss)
+    *(.bss)
+    *(COMMON)
+    . = ALIGN(4);
+    _end = . ;
+    PROVIDE (end = .);
+  } =0
 }

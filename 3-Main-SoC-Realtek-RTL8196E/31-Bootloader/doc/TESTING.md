@@ -13,6 +13,9 @@ The bootloader build produces two binaries:
 and enters download mode directly.  This allows testing all bootloader
 functionality from RAM before committing to flash.
 
+For chain-layout testing (`boot-chain.bin`, `test-chain.bin`) see
+[`TESTING_CHAIN.md`](TESTING_CHAIN.md).
+
 ---
 
 ## Prerequisites

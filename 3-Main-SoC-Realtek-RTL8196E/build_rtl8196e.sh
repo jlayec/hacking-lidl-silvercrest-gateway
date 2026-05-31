@@ -37,6 +37,7 @@ BUILD_BOOTLOADER=0
 BUILD_KERNEL=0
 BUILD_ROOTFS=0
 BUILD_USERDATA=0
+LAYOUT="${LAYOUT:-custom}"
 
 if [ $# -eq 0 ] || [ "$1" = "all" ]; then
     BUILD_BOOTLOADER=1
@@ -58,8 +59,15 @@ else
             userdata)
                 BUILD_USERDATA=1
                 ;;
+            --layout=chain)   LAYOUT="chain" ;;
+            --layout=custom)  LAYOUT="custom" ;;
+            --layout=both)    LAYOUT="both" ;;
+            --layout=*)
+                echo "Error: unknown layout '${arg#*=}' (use 'custom', 'chain' or 'both'; omit for default)." >&2
+                exit 1
+                ;;
             --help|-h)
-                echo "Usage: $0 [target...]"
+                echo "Usage: $0 [target...] [--layout=chain]"
                 echo ""
                 echo "Targets:"
                 echo "  all        Build everything (default)"
@@ -68,10 +76,16 @@ else
                 echo "  rootfs     Build rootfs components (BusyBox, Dropbear)"
                 echo "  userdata   Build userdata components (boothold, nano, otbr-agent+ot-ctl)"
                 echo ""
+                echo "Options:"
+                echo "  --layout=custom  Custom 4-partition layout — kernel at 0x020000 (default)"
+                echo "  --layout=chain   Chain 5-partition layout — boot-chain at 0x020000, kernel at 0x040000"
+                echo "  --layout=both    Build for both layouts (incremental on second kernel pass ≈ 30 s extra)"
+                echo ""
                 echo "Examples:"
-                echo "  $0                     # Build all"
-                echo "  $0 kernel              # Build kernel only"
-                echo "  $0 rootfs userdata     # Build rootfs + userdata"
+                echo "  $0                             # Build all (custom layout)"
+                echo "  $0 --layout=chain              # Build all with chain layout"
+                echo "  $0 kernel --layout=chain       # Build kernel for chain layout"
+                echo "  $0 rootfs userdata             # Build rootfs + userdata"
                 exit 0
                 ;;
             *)
@@ -82,6 +96,17 @@ else
         esac
     done
 fi
+
+# If only --layout=* options were passed (no explicit targets), default to all
+if [ $BUILD_BOOTLOADER -eq 0 ] && [ $BUILD_KERNEL -eq 0 ] && \
+   [ $BUILD_ROOTFS -eq 0 ]   && [ $BUILD_USERDATA -eq 0 ]; then
+    BUILD_BOOTLOADER=1
+    BUILD_KERNEL=1
+    BUILD_ROOTFS=1
+    BUILD_USERDATA=1
+fi
+
+export LAYOUT
 
 echo "========================================="
 echo "  BUILDING LIDL GATEWAY SYSTEM"
@@ -113,24 +138,23 @@ echo ""
 # Track step number
 # Builds components only — rootfs.bin and userdata.bin are built on the fly
 # by the flash scripts (flash_install, flash_remote, flash_rootfs, flash_userdata)
+
+# Layout passes: 'both' runs bootloader + kernel twice (custom then chain);
+# rootfs and userdata are layout-independent and always built once.
+if [ "$LAYOUT" = "both" ]; then
+    _LAYOUT_PASSES=("custom" "chain")
+else
+    _LAYOUT_PASSES=("$LAYOUT")
+fi
+_N_PASSES=${#_LAYOUT_PASSES[@]}
+
 STEP=0
-TOTAL=$((BUILD_BOOTLOADER + BUILD_KERNEL))
-# Rootfs has 2 component builds (busybox + dropbear)
-[ $BUILD_ROOTFS -eq 1 ] && TOTAL=$((TOTAL + 2))
-# Userdata delegates to build_userdata.sh --components-only
-# (boothold + nano + otbr-agent + ot-ctl)
+TOTAL=$(( (BUILD_BOOTLOADER + BUILD_KERNEL) * _N_PASSES ))
+[ $BUILD_ROOTFS -eq 1 ]   && TOTAL=$((TOTAL + 2))
 [ $BUILD_USERDATA -eq 1 ] && TOTAL=$((TOTAL + 1))
 
-# Build bootloader
-if [ $BUILD_BOOTLOADER -eq 1 ]; then
-    STEP=$((STEP + 1))
-    echo "========================================="
-    echo "  ${STEP}/${TOTAL} BUILDING BOOTLOADER"
-    echo "========================================="
-    cd "${SCRIPT_DIR}/31-Bootloader" && ./build_bootloader.sh
-fi
+# ── Layout-independent builds (single pass) ────────────────────────────────────
 
-# Build rootfs components
 if [ $BUILD_ROOTFS -eq 1 ]; then
     STEP=$((STEP + 1))
     echo "========================================="
@@ -144,10 +168,8 @@ if [ $BUILD_ROOTFS -eq 1 ]; then
     echo "  ${STEP}/${TOTAL} BUILDING DROPBEAR"
     echo "========================================="
     cd "${SCRIPT_DIR}/33-Rootfs/dropbear" && ./build_dropbear.sh
-
 fi
 
-# Build userdata components
 if [ $BUILD_USERDATA -eq 1 ]; then
     STEP=$((STEP + 1))
     echo ""
@@ -157,19 +179,43 @@ if [ $BUILD_USERDATA -eq 1 ]; then
     cd "${SCRIPT_DIR}/34-Userdata" && ./build_userdata.sh --components-only
 fi
 
-# Build kernel
-# NOTE: we pass `clean` so the kernel is always rebuilt from scratch against
-# the current toolchain. `make` incremental is toolchain-unaware and would
-# silently reuse stale .o files after a toolchain rebuild. Developers who
-# want incremental builds should call 32-Kernel/build_kernel.sh directly.
-if [ $BUILD_KERNEL -eq 1 ]; then
-    STEP=$((STEP + 1))
-    echo ""
-    echo "========================================="
-    echo "  ${STEP}/${TOTAL} BUILDING KERNEL"
-    echo "========================================="
-    cd "${SCRIPT_DIR}/32-Kernel" && ./build_kernel.sh clean
-fi
+# ── Layout-dependent builds (one or two passes) ─────────────────────────────
+
+_FIRST_PASS=true
+for _layout in "${_LAYOUT_PASSES[@]}"; do
+    if [ "$_N_PASSES" -gt 1 ]; then
+        echo ""
+        echo "========================================="
+        echo "  LAYOUT PASS: $_layout"
+        echo "========================================="
+    fi
+
+    if [ $BUILD_BOOTLOADER -eq 1 ]; then
+        STEP=$((STEP + 1))
+        echo "========================================="
+        echo "  ${STEP}/${TOTAL} BUILDING BOOTLOADER ($_layout)"
+        echo "========================================="
+        cd "${SCRIPT_DIR}/31-Bootloader" && ./build_bootloader.sh --layout="$_layout"
+    fi
+
+    if [ $BUILD_KERNEL -eq 1 ]; then
+        STEP=$((STEP + 1))
+        echo ""
+        echo "========================================="
+        echo "  ${STEP}/${TOTAL} BUILDING KERNEL ($_layout)"
+        echo "========================================="
+        # Pass `clean` only on the first pass so the kernel is fully rebuilt
+        # against the current toolchain. Subsequent passes are incremental:
+        # only the DTS changes between layouts (≈ 30 seconds for the DTB + vmlinuz re-link).
+        if [ "$_FIRST_PASS" = "true" ]; then
+            cd "${SCRIPT_DIR}/32-Kernel" && ./build_kernel.sh clean --layout="$_layout"
+        else
+            cd "${SCRIPT_DIR}/32-Kernel" && ./build_kernel.sh --layout="$_layout"
+        fi
+    fi
+
+    _FIRST_PASS=false
+done
 
 echo ""
 echo "========================================="
@@ -178,7 +224,9 @@ echo "========================================="
 echo ""
 echo "Built:"
 [ $BUILD_BOOTLOADER -eq 1 ] && ls -lh "${SCRIPT_DIR}/31-Bootloader/boot.bin" 2>/dev/null || true
+[ $BUILD_BOOTLOADER -eq 1 ] && ls -lh "${SCRIPT_DIR}/31-Bootloader/boot-chain.bin" 2>/dev/null || true
 [ $BUILD_KERNEL -eq 1 ] && ls -lh "${SCRIPT_DIR}/32-Kernel/kernel-6.18.img" 2>/dev/null || true
+[ $BUILD_KERNEL -eq 1 ] && ls -lh "${SCRIPT_DIR}/32-Kernel/kernel-6.18-chain.img" 2>/dev/null || true
 [ $BUILD_ROOTFS -eq 1 ] && echo "  rootfs components: busybox, dropbear → skeleton/bin/"
 [ $BUILD_USERDATA -eq 1 ] && echo "  userdata components: boothold, nano, otbr-agent, ot-ctl → skeleton/usr/bin/"
 cd "$PROJECT_ROOT"

@@ -8,14 +8,16 @@
 # Requires custom firmware with devmem (>= v1.2.1). Does NOT work on
 # Tuya/Lidl stock firmware or v1.0 (no boothold capability).
 #
-# Usage: ./flash_remote.sh [-y] <component> <LINUX_IP>
-#   component - bootloader | kernel | rootfs | userdata
+# Usage: ./flash_remote.sh [-y] [--layout=chain|custom] <component> <LINUX_IP>
+#   component - bootloader | chain | kernel | rootfs | userdata
 #   LINUX_IP  - Gateway IP when Linux is running (required)
 #
 # Options:
-#   -y, --yes      Non-interactive mode: skip all confirmation prompts
-#   --boot-ip <IP> Bootloader-mode / TFTP server IP. Overrides the BOOT_IP
-#                  env var (precedence: flag > env > default 192.168.1.6).
+#   -y, --yes           Non-interactive mode: skip all confirmation prompts
+#   --layout=chain      Use chain flash layout (kernel at 0x040000)
+#   --layout=custom     Use custom/standard layout (default)
+#   --boot-ip <IP>      Bootloader-mode / TFTP server IP. Overrides the BOOT_IP
+#                       env var (precedence: flag > env > default 192.168.1.6).
 #
 # Environment variables (optional overrides):
 #   BOOT_IP      - Gateway IP in bootloader mode (default: 192.168.1.6).
@@ -51,21 +53,31 @@ LINUX_IP=""
 BOOT_IP="${BOOT_IP:-192.168.1.6}"
 BOOT_IP_FLAG=""
 SSH_TIMEOUT="${SSH_TIMEOUT:-2}"
+LAYOUT="${LAYOUT:-custom}"
 
 usage() {
-    echo "Usage: $0 [-y] <bootloader|kernel|rootfs|userdata> <LINUX_IP>"
+    echo "Usage: $0 [-y] [--layout=chain|custom] <bootloader|chain|kernel|rootfs|userdata> <LINUX_IP>"
     echo ""
     echo "Flashes a single partition via SSH + boothold + TFTP."
     echo "Requires custom firmware with devmem (>= v1.2.1)."
     echo ""
     echo "Arguments:"
-    echo "  component   bootloader | kernel | rootfs | userdata"
+    echo "  component   bootloader | chain | kernel | rootfs | userdata"
     echo "  LINUX_IP    Gateway IP when running Linux (required)"
     echo ""
     echo "Options:"
-    echo "  -y, --yes        Non-interactive mode (skip all prompts)"
-    echo "  --boot-ip <IP>   Bootloader-mode / TFTP server IP (overrides BOOT_IP env;"
-    echo "                   default: 192.168.1.6)"
+    echo "  -y, --yes           Non-interactive mode (skip all prompts)"
+    echo "  --layout=chain      Chain flash layout (kernel at 0x040000)"
+    echo "  --layout=custom     Standard layout (default)"
+    echo "  --boot-ip <IP>      Bootloader-mode / TFTP server IP (overrides BOOT_IP env;"
+    echo "                      default: 192.168.1.6)"
+    echo ""
+    echo "Components:"
+    echo "  bootloader   Flash first bootloader (boot.bin)"
+    echo "  chain        Flash chain bootloader / boot-chain (boot-chain.bin)"
+    echo "  kernel       Flash Linux kernel"
+    echo "  rootfs       Flash root filesystem"
+    echo "  userdata     Flash userdata (preserves config if possible)"
     echo ""
     echo "Environment: BOOT_IP (default: 192.168.1.6), SSH_TIMEOUT,"
     echo "  SSH_PASSWORD (sshpass), NET_MODE, RADIO_MODE, CONFIRM"
@@ -76,6 +88,10 @@ while [ $# -gt 0 ]; do
     case "$1" in
         -y|--yes) CONFIRM="y" ;;
         --help|-h) usage ;;
+        --layout=chain)  LAYOUT="chain" ;;
+        --layout=custom) LAYOUT="custom" ;;
+        --layout=*)
+            echo "Error: unknown layout '${1#*=}' (use 'chain' or 'custom')." >&2; exit 1 ;;
         --boot-ip)
             shift
             [ $# -gt 0 ] || { echo "Error: --boot-ip requires an argument." >&2; exit 1; }
@@ -107,6 +123,7 @@ fi
 # Validate component
 case "$COMPONENT" in
     bootloader) FLASH_DIR="${SCRIPT_DIR}/31-Bootloader"; FLASH_SCRIPT="flash_bootloader.sh" ;;
+    chain)      FLASH_DIR="${SCRIPT_DIR}/31-Bootloader"; FLASH_SCRIPT="flash_bootloader.sh" ;;
     kernel)     FLASH_DIR="${SCRIPT_DIR}/32-Kernel";     FLASH_SCRIPT="flash_kernel.sh" ;;
     rootfs)     FLASH_DIR="${SCRIPT_DIR}/33-Rootfs";     FLASH_SCRIPT="flash_rootfs.sh" ;;
     userdata)   FLASH_DIR="${SCRIPT_DIR}/34-Userdata";   FLASH_SCRIPT="flash_userdata.sh" ;;
@@ -300,6 +317,11 @@ export BOOTLOADER_CONFIRMED=1
 if [ "${CONFIRM:-}" = "y" ]; then
     export CONFIRM=y
 fi
+# component 'chain' implies chain layout
+[ "$COMPONENT" = "chain" ] && LAYOUT="chain"
+
+FLASH_OPTS=()
+[ "$LAYOUT" = "chain" ] && FLASH_OPTS+=(--layout=chain)
 if [ "$COMPONENT" = "userdata" ]; then
     if [ "${CONFIG_PRESERVED:-}" = "true" ]; then
         export NET_MODE="skip"
@@ -309,4 +331,4 @@ if [ "$COMPONENT" = "userdata" ]; then
         export RADIO_MODE="${RADIO_MODE:-zigbee}"
     fi
 fi
-./"$FLASH_SCRIPT" "$BOOT_IP"
+./"$FLASH_SCRIPT" "${FLASH_OPTS[@]+${FLASH_OPTS[@]}}" "$BOOT_IP"

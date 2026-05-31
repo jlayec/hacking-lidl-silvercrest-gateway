@@ -23,6 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # ── Argument parsing ──────────────────────────────────────────────────────
 
+LAYOUT="${LAYOUT:-custom}"
 IMAGE_OVERRIDE=""
 POS_ARGS=()
 while [ $# -gt 0 ]; do
@@ -31,6 +32,10 @@ while [ $# -gt 0 ]; do
             IMAGE_OVERRIDE="$2"; shift 2 ;;
         --image=*)
             IMAGE_OVERRIDE="${1#*=}"; shift ;;
+        --layout=chain)   LAYOUT="chain"; shift ;;
+        --layout=custom)  LAYOUT="custom"; shift ;;
+        --layout=*)
+            echo "Error: unknown layout '${1#*=}' (use 'chain' or 'custom'; omit for default)." >&2; exit 1 ;;
         -h|--help)
             sed -n '2,16p' "$0" | sed 's|^# \{0,1\}||'
             exit 0 ;;
@@ -48,7 +53,10 @@ if [ -n "$IMAGE_OVERRIDE" ]; then
         *)  IMAGE="${SCRIPT_DIR}/${IMAGE_OVERRIDE}" ;;
     esac
 else
-    IMAGE="${SCRIPT_DIR}/kernel-6.18.img"
+    case "$LAYOUT" in
+        chain)  IMAGE="${SCRIPT_DIR}/kernel-6.18-chain.img" ;;
+        *)      IMAGE="${SCRIPT_DIR}/kernel-6.18.img" ;;
+    esac
 fi
 
 # Check prerequisites
